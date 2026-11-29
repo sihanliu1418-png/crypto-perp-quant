@@ -16,7 +16,8 @@
     - 30 秒收不到任何消息，就认为连接已死，立即重连；重连等待时间按 1、2、4…60 秒递增
     - 币安每条连接最多保持 24 小时，这里提前主动换线，两条线换线的时间错开
     - 后台每 20 秒检查一次有没有缺失的分钟，缺了就用 REST 接口补上，并标记 source='rest'
-    - 服务器重启后，自动把停机期间缺的数据补回来（最多补 7 天）
+      网络出错时这些分钟会一直留在待补列表里，下一轮再试；只有币安确实没有这一分钟的数据，试 3 次才放弃
+    - 服务器重启后，把最近 7 天里所有的缺口（包括停机期间的、以前没补上的）重新查一遍、补回来
     - 每小时和币安服务器对一次时钟，记录本机时钟误差，保证"收到时间"可信
 
 用法（在服务器上）：
@@ -261,12 +262,14 @@ class Recorder:
 
     # ---------- 补缺口 ----------
     def _initial_check_from(self):
+        # 重启后从最近 BACKFILL_MAX_DAYS 天的开头查起（但不早于这个币第一次有数据的时候），
+        # 这样停机期间的缺口、以前因为网络问题没补上的缺口，都会再查一遍
         start_min = now_ms() // MINUTE * MINUTE
         floor_min = start_min - BACKFILL_MAX_DAYS * 1440 * MINUTE
         out = {}
         for s in self.symbols:
-            last = self.db.execute('SELECT MAX(open_time) FROM kline_1m WHERE symbol=?', (s,)).fetchone()[0]
-            out[s] = max(last + MINUTE, floor_min) if last is not None else start_min
+            first = self.db.execute('SELECT MIN(open_time) FROM kline_1m WHERE symbol=?', (s,)).fetchone()[0]
+            out[s] = max(first, floor_min) if first is not None else start_min
         return out
 
     def missing_minutes(self, symbol, now):
@@ -296,18 +299,20 @@ class Recorder:
                         ranges.append((a, b)); a = b = m
                 ranges.append((a, b))
                 filled = 0
+                failed = []                      # 这一轮因为网络等原因没取到的区间：不算"试过一次"，下一轮再补
                 for a, b in ranges:
                     try:
                         rows = await loop.run_in_executor(None, fetch_klines, self.rest_base, s, a, b)
                     except Exception as ex:
                         code = http_status_of(ex) or getattr(ex, 'code', None)
-                        log.warning('补 %s %s~%s 失败：%r', s, fmt_ms(a), fmt_ms(b), ex)
+                        log.warning('补 %s %s~%s 失败，下一轮再试：%r', s, fmt_ms(a), fmt_ms(b), ex)
                         self.event(-1, 'error', f'backfill {s} HTTP {code} {ex!r}'[:300])
                         if code in (418, 429, 451):
                             if code == 451:
                                 log.error(REGION_HINT)
                             await asyncio.sleep(60)
                             return
+                        failed.append((a, b))
                         continue
                     recv = now_ms()
                     want = set(range(a, b + 1, MINUTE))
@@ -322,7 +327,9 @@ class Recorder:
                     filled_by[s] = (filled, miss[0])
                 miss, due = self.missing_minutes(s, now)
                 for m in miss:
-                    self.tries[(s, m)] += 1
+                    # 只有"请求成功了、币安就是没给这一分钟"才算试过一次；网络出错的不算
+                    if not any(a <= m <= b for a, b in failed):
+                        self.tries[(s, m)] += 1
             # 往前推进检查起点：已经有了的、或者补了 MAX_TRIES 次还没有的，以后都不再查
             still = [m for m in miss if self.tries[(s, m)] < MAX_TRIES]
             dead = [m for m in miss if self.tries[(s, m)] >= MAX_TRIES]

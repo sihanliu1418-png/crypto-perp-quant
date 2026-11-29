@@ -1,0 +1,28 @@
+# 每次上传代码，GitHub 自动在一台干净的 Linux 机器上把测试跑一遍。
+# 结果在仓库页面的 Actions 标签里看；README 顶上的徽章是绿的 = 全部通过。
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装依赖（测试只需要 numpy 和 pandas）
+        run: pip install numpy pandas
+      - name: 模拟盘 vs 回测公式（挂单簿无限深）
+        run: python tests/test_paper_vs_backtest.py tight 0
+      - name: 模拟盘 vs 回测公式（有价差、按交易所规则取整）
+        run: python tests/test_paper_vs_backtest.py real 1
+      - name: 模拟盘异常情况（停机、成交失败、并发、亏光）
+        run: python tests/test_paper_robustness.py
+      - name: 行情记录器补缺口
+        run: python tests/test_recorder_gaps.py

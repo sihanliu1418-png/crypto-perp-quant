@@ -41,6 +41,7 @@ for t in range(START - HOUR + 10_000, END, HOUR):
         fails += 1
         print('RUN FAIL', out[:300])
 print('runs failed:', fails)
+assert fails == 0, f'{fails} 次运行失败'
 
 # ---------------- 回测笔记本的算法（从 build_nb4b.py 原样抄过来） ----------------
 T = int((END - H0) // HOUR)                       # 到 END 为止已经收盘的小时
@@ -134,6 +135,8 @@ for off in range(3):
             for key in max_err:
                 max_err[key] = max(max_err[key], abs(p[key] - res.loc[D, key]))
 print(f'选币一致：{n_pick - n_pick_bad}/{n_pick}；回测公式逐期对账 {n_per} 期，最大误差 {max_err}')
+assert n_pick >= 20 and n_pick_bad == 0, '模拟盘选的币和回测不一致'
+assert n_per >= 20 and max(max_err.values()) < 1e-6, f'回测公式对账误差太大：{max_err}'
 
 # 模拟盘 vs 回测公式（USDT）
 P_ = list(per.values())
@@ -146,4 +149,13 @@ print(f'  p_exec {S_("p_exec"):+.2f}  p_fee {S_("p_fee"):+.2f}  bt_cost {S_("bt_
 cfg = paper.get_cfg(db)
 tot = sum(paper.equity(db, cfg, k) for k in range(3))
 print('总资金', round(tot, 2))
-print(P('status', now=END)[1])
+assert np.isfinite(tot) and tot > 0
+# 模拟盘和回测公式的价格部分应该很接近（差别只来自取整和挂单簿）
+assert abs(S_('p_price') - S_('bt_price')) < 0.01 * abs(S_('bt_price')) + 50, (S_('p_price'), S_('bt_price'))
+if mode == 'tight':
+    # 假接口里 K 线价格保留 8 位小数、挂单价格保留 10 位，只会差一点点
+    assert abs(S_('p_exec')) < 0.5, f"挂单簿无限深、价差为 0 时，成交价偏差应该几乎是 0：{S_('p_exec')}"
+rc, out = P('status', now=END)
+assert rc == 0
+print(out)
+print('全部通过')

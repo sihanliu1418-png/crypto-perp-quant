@@ -533,6 +533,11 @@ def fill(db, cfg, D, now):
     db.execute('BEGIN')
     mark(db, k, ref_close, t_fill)                     # 旧持仓先按最新收盘价重估，算到上一个持仓期
     E = equity(db, cfg, k)
+    stopped = not (E > 0)
+    if stopped:                                        # 这一份的钱亏光了：只平仓，不再开新仓
+        longs, shorts = [], []
+        db.execute("UPDATE decisions SET longs='', shorts='', note=? WHERE day=?",
+                   (f'这一份的钱已经亏光（{E:,.2f} USDT），停止交易，只把剩下的仓位平掉', D))
     new_qty = {}
     n_trades = 0
     for s in syms:
@@ -569,7 +574,8 @@ def fill(db, cfg, D, now):
     db.execute("UPDATE decisions SET status='filled', filled_at=?, equity_before=? WHERE day=?", (t_fill, E, D))
     db.execute('COMMIT')
     late = (t_fill - D - DELAY_H * HOUR) / 60000
-    return f'{fmt_ms(D, False)}：份 {NAMES[k]} 成交 {n_trades} 笔' + (f'（比计划晚 {late:.0f} 分钟）' if late > 10 else '')
+    return (f'{fmt_ms(D, False)}：份 {NAMES[k]} 成交 {n_trades} 笔' + (f'（比计划晚 {late:.0f} 分钟）' if late > 10 else '')
+            + ('；这一份的钱已经亏光，停止交易' if stopped else ''))
 
 
 def cmd_run(args):
@@ -740,6 +746,9 @@ def cmd_check(args):
 
 
 def cmd_init(args):
+    if not (math.isfinite(args.capital) and args.capital > 0):
+        print('本金必须是一个大于 0 的数。')
+        return 1
     db = open_db(args.db)
     cfg = get_cfg(db)
     if 'capital' in cfg:
